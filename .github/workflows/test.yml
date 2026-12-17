@@ -6,11 +6,7 @@ on:
 
 jobs:
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest  # macOS runners sat queued until GitHub cancelled them; the macOS-only test runs locally
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
