@@ -7,7 +7,7 @@
 An entry for the [#1 Lamp Hackathon](https://www.autonomous.ai/lamp-hackathon) (theme: *Lamp at Work*).
 
 <p align="center"><img src="docs/demo.gif" alt="The lamp in Mirror: warm before a call; red ON AIR with its head down during the call; a silent head shake when someone comes by; warm again after, with a nod and 'Welcome back. Someone came by at 4:15 pm.'" width="560"></p>
-<p align="center"><sub>Recorded on the Lamp simulator (<code>pai sim</code> + Mirror), cues from <code>demo/run_demo.py</code>. Uncut, 34 s. <a href="docs/demo.mp4">MP4</a></sub></p>
+<p align="center"><sub>Recorded on the Lamp simulator (<code>pai sim</code> + Mirror), cues from <code>demo/run_demo.py</code>. Uncut, 34 s. <a href="docs/demo.mp4">MP4</a> · <a href="docs/callmode-x.mp4">square video for social</a> (42 s, sound, quiet stretches at 3×)</sub></p>
 
 A smart lamp on your desk hears everything, including your calls. Call Mode makes it behave like a
 polite colleague instead: the moment a call starts, it stops listening and steps back. When the call
@@ -56,6 +56,13 @@ python demo/run_demo.py --auto  # with `callmode run --detect manual` running: c
 ```
 
 `callmode doctor` shows your microphones, whether the lamp answers, and whether a real mute is possible.
+`callmode doctor --watch` then prints each time a microphone opens or closes: plug in a headset, join
+a call, and you see what Call Mode would see.
+
+`callmode selftest` plays one short call on the lamp (about 20 s) and checks each step against what
+the lamp then reports: the ON AIR light, the head looking down and back up, the visit noted, the line
+said, and with `--real-mute` the microphone closed and open again. It prints PASS, FAIL or NOTE for
+each, and exits non-zero on a failure.
 
 ## On a real lamp
 
@@ -63,6 +70,7 @@ python demo/run_demo.py --auto  # with `callmode run --detect manual` running: c
 2. Point Call Mode at it, with the name on its label:
    ```sh
    export ROBOT=lamp-1a2b.local && pai doctor
+   callmode selftest               # stand the lamp up first: one short call, each step checked
    callmode run
    ```
 3. **A real mute.** Without it, Call Mode shows everything but only simulates closing the microphone,
@@ -71,6 +79,7 @@ python demo/run_demo.py --auto  # with `callmode run --detect manual` running: c
    ```sh
    uv pip install "git+https://github.com/autonomous-ai/physical-ai@main#subdirectory=os/crates/tasks/script-helper"
    lamp pair 12345678 --pin <the pin the app shows> --host lamp-1a2b.local   # a pairing code that grants hear
+   callmode selftest --real-mute   # also checks the lamp reports its microphone closed, then open
    callmode run --real-mute
    ```
 
@@ -103,7 +112,8 @@ humans/faces/tracked ──┘   (2 s on,              ├─ body/mood: reading
 | `callmode/detect.py` | the Mac's microphone state (CoreAudio via ctypes), the steadying filter, the by-hand switch |
 | `callmode/mode.py` | what the lamp does as a call starts, while it goes on (visitors), and as it ends |
 | `callmode/privacy.py` | the microphone mute: simulated, or real through `lampos` |
-| `callmode/cli.py` | `callmode run` and `callmode doctor` |
+| `callmode/cli.py` | `callmode run`, `callmode doctor` and `callmode selftest` |
+| `callmode/selftest.py` | one short call on the lamp, each step checked against what the lamp reports |
 | `demo/run_demo.py` | the demo's cues on the simulator |
 
 The pose uses the body's *reading* mood: the lamp looks down at the desk and its eyes stop lifting
@@ -111,7 +121,15 @@ its head to your face. It holds only while asked again within 1.5 s, so when Cal
 the lamp comes back by itself. Other programs can read `callmode/state`
 (`{"in_call": true, "real_mute": false}`) on the lamp's bus.
 
-## Options
+## Commands and options
+
+| Command | |
+|---|---|
+| `callmode run` | watch for calls and put the lamp in Call Mode during each |
+| `callmode doctor [--watch]` | microphones, the lamp, a real mute; `--watch`: each microphone change, live |
+| `callmode selftest [--real-mute]` | one short call on the lamp, each step checked |
+
+`callmode run` takes:
 
 | Option | Default | |
 |---|---|---|

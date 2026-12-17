@@ -41,11 +41,19 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--on-after", type=float, default=2.0, help="seconds the microphone must stay open to count as a call")
     run.add_argument("--off-after", type=float, default=5.0, help="seconds it must stay closed to count as over")
 
-    commands.add_parser("doctor", help="what this Mac's microphones are doing, and whether the lamp answers")
+    check = commands.add_parser("doctor", help="what this Mac's microphones are doing, and whether the lamp answers")
+    check.add_argument("--watch", action="store_true", help="then print each time a microphone opens or closes, until Ctrl-C")
+
+    test = commands.add_parser("selftest", help="one short call on the lamp, each step checked")
+    test.add_argument("--real-mute", action="store_true", help="also close and open the real lamp's microphone")
+    test.add_argument("--lamp", help="with --real-mute: the paired lamp's id")
+    test.add_argument("--host", help="with --real-mute: the lamp's address")
 
     args = parser.parse_args(argv)
     if args.command == "doctor":
-        return doctor()
+        return doctor(args.watch)
+    if args.command == "selftest":
+        return pai.run(lambda: _selftest(args))
     if not -1.0 <= args.toward <= 1.0:
         parser.error("--toward is from -1 to 1")
     return pai.run(lambda: watch(args))
@@ -98,10 +106,22 @@ def _keys(switch: CallSwitch) -> None:
         log("Enter: call " + ("started by hand" if switch.toggle() else "ended by hand"))
 
 
-def doctor() -> int:
+def _selftest(args: argparse.Namespace) -> int:
+    from .selftest import selftest
+
+    privacy: Privacy = LamposPrivacy.paired(args.lamp, args.host) if args.real_mute else SimulatedPrivacy()
+    try:
+        with pai.connect():
+            return 1 if selftest(privacy) else 0
+    finally:
+        privacy.close()
+
+
+def doctor(watch: bool = False) -> int:
     ok = True
-    if sys.platform == "darwin":
-        devices = MicInUse().devices()
+    microphones = MicInUse() if sys.platform == "darwin" else None
+    if microphones is not None:
+        devices = microphones.devices()
         if not devices:
             print("microphones: none on this Mac (plug in a headset or use --keys)")
         for device in devices:
@@ -120,7 +140,29 @@ def doctor() -> int:
         print("real mute: lampos installed (pair with `lamp pair ... --host lamp-xxxx.local`)")
     except ImportError:
         print("real mute: lampos not installed (only simulated mute)")
+    if watch and microphones is not None:
+        _watch_microphones(microphones)
     return 0 if ok else 1
+
+
+def _watch_microphones(microphones: MicInUse) -> None:
+    """Each change, as it happens: plug in a headset, join a call, leave it."""
+    log("watching the microphones; join a call to see it open. Ctrl-C ends it.")
+    seen = {device.name: device.in_use for device in microphones.devices()}  # already printed above
+    try:
+        while True:
+            now = {device.name: device.in_use for device in microphones.devices()}
+            for name in now.keys() - seen.keys():
+                log(f"{name}: plugged in, {'in use' if now[name] else 'idle'}")
+            for name in seen.keys() - now.keys():
+                log(f"{name}: unplugged")
+            for name in now.keys() & seen.keys():
+                if now[name] != seen[name]:
+                    log(f"{name}: {'IN USE: a call would start Call Mode' if now[name] else 'idle again'}")
+            seen = now
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        pass
 
 
 if __name__ == "__main__":
