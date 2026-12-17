@@ -3,6 +3,7 @@ name = "lamp-call-mode"
 version = "0.1.0"
 description = "Call Mode for the Autonomous Lamp: on a call, the lamp closes its ears, looks away and shows ON AIR."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.10"
 dependencies = ["physical-ai-sdk==0.1.113rc3"]
 

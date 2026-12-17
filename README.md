@@ -1,8 +1,13 @@
 # Call Mode for Lamp
 
+[![tests](https://github.com/mrnhuttrinh/lamp-call-mode/actions/workflows/test.yml/badge.svg)](https://github.com/mrnhuttrinh/lamp-call-mode/actions/workflows/test.yml)
+
 **When you take a call, your lamp closes its ears, looks away, and tells the room you're on air.**
 
 An entry for the [#1 Lamp Hackathon](https://www.autonomous.ai/lamp-hackathon) (theme: *Lamp at Work*).
+
+<p align="center"><img src="docs/demo.gif" alt="The lamp in Mirror: warm before a call; red ON AIR with its head down during the call; a silent head shake when someone comes by; warm again after, with a nod and 'Welcome back. Someone came by at 4:15 pm.'" width="560"></p>
+<p align="center"><sub>Recorded on the Lamp simulator (<code>pai sim</code> + Mirror), cues from <code>demo/run_demo.py</code>. Uncut, 34 s. <a href="docs/demo.mp4">MP4</a></sub></p>
 
 A smart lamp on your desk hears everything, including your calls. Call Mode makes it behave like a
 polite colleague instead: the moment a call starts, it stops listening and steps back. When the call
@@ -10,9 +15,9 @@ ends, it turns back to you.
 
 | When | The lamp |
 |---|---|
-| **A call starts** | Closes its microphone, looks down at the desk and turns away, and lights a soft red **ON AIR** for the people around you. It says nothing. |
+| **A call starts** | Closes its microphone, looks down at the desk, away from you (a real lamp also turns aside), and lights a soft red **ON AIR** for the people around you. It says nothing. |
 | **Someone comes to your desk** | Shakes its head and brightens the ON AIR light for a few seconds, without making a sound, so nothing reaches your call. It notes the time. |
-| **The call ends** | Lets the pose go, turns back, opens its microphone, nods, and says one line: *"Welcome back. That call took 23 minutes. Someone came by at 3:10 pm."* |
+| **The call ends** | Lets the pose go, opens its microphone, nods, and says one line: *"Welcome back. That call took 23 minutes. Someone came by at 3:10 pm."* |
 
 ## How it knows you're on a call
 
@@ -32,32 +37,45 @@ pai pub callmode/call '{"in_call": false}'
 
 ## Try it on the simulator (no lamp needed)
 
+macOS or Linux, Python 3.10+, [uv](https://docs.astral.sh/uv/):
+
 ```sh
+git clone https://github.com/mrnhuttrinh/lamp-call-mode && cd lamp-call-mode
 uv venv --python 3.12 .venv && . .venv/bin/activate
 uv pip install -e .
-pai sim                         # in a second terminal; paste the `export ROBOT=…` line it prints
+pai sim                         # in a second terminal (venv active); paste the `export ROBOT=…` line it prints here
 pai mirror                      # watch the lamp in 3D
 callmode run --keys             # press Enter to start a call, Enter again to end it
 ```
 
-Play a visitor while a call is on:
+Then play a visitor while a call is on, or let the demo do it all on cue:
 
 ```sh
 pai pub humans/faces/tracked '{"faces":[{"id":"a","confidence":0.9},{"id":"b","confidence":0.9}]}'
+python demo/run_demo.py --auto  # with `callmode run --detect manual` running: call, visitor, end
 ```
 
 `callmode doctor` shows your microphones, whether the lamp answers, and whether a real mute is possible.
 
-## On a real lamp: a real mute
+## On a real lamp
 
-On `pai sim` the microphone mute is simulated, and Call Mode says so. On a real lamp, Call Mode
-closes the lamp's own microphone through lamp-control, using the `lampos` SDK's `set_listening`:
+1. In the Autonomous app, open your lamp, then `</>`, then **Connect SDK**.
+2. Point Call Mode at it, with the name on its label:
+   ```sh
+   export ROBOT=lamp-1a2b.local && pai doctor
+   callmode run
+   ```
+3. **A real mute.** Without it, Call Mode shows everything but only simulates closing the microphone,
+   and says so. To close the lamp's own microphone, pair this computer through lamp-control with the
+   `hear` grant, using the `lampos` SDK's `set_listening`:
+   ```sh
+   uv pip install "git+https://github.com/autonomous-ai/physical-ai@main#subdirectory=os/crates/tasks/script-helper"
+   lamp pair 12345678 --pin <the pin the app shows> --host lamp-1a2b.local   # a pairing code that grants hear
+   callmode run --real-mute
+   ```
 
-```sh
-uv pip install "git+https://github.com/autonomous-ai/physical-ai@main#subdirectory=os/crates/tasks/script-helper"
-lamp pair 12345678 --pin <pin from the app> --host lamp-xxxx.local   # with the hear grant
-callmode run --real-mute
-```
+If you run the *full virtual lamp* in a browser with its microphone on, your Mac's microphone is
+always in use, so use `callmode run --detect manual --keys` with it.
 
 ## Privacy by design
 
@@ -71,6 +89,28 @@ callmode run --real-mute
 - **Nothing kept.** A visit is only a time. No picture, face, name or sound is stored or sent.
 - **Silent during calls.** The lamp makes no sound until the call is over.
 
+## How it works
+
+```
+Mac microphone in use ─┐                         ┌─ microphone: lampos set_listening(False)
+Enter / callmode/call ─┼─▶ Steady ─▶ CallMode ───┼─ light: pai.light("red", 2)  (ON AIR)
+humans/faces/tracked ──┘   (2 s on,              ├─ body/mood: reading, toward (said every 0.5 s)
+                            5 s off)             └─ after: nod, one line (pai.say)
+```
+
+| File | |
+|---|---|
+| `callmode/detect.py` | the Mac's microphone state (CoreAudio via ctypes), the steadying filter, the by-hand switch |
+| `callmode/mode.py` | what the lamp does as a call starts, while it goes on (visitors), and as it ends |
+| `callmode/privacy.py` | the microphone mute: simulated, or real through `lampos` |
+| `callmode/cli.py` | `callmode run` and `callmode doctor` |
+| `demo/run_demo.py` | the demo's cues on the simulator |
+
+The pose uses the body's *reading* mood: the lamp looks down at the desk and its eyes stop lifting
+its head to your face. It holds only while asked again within 1.5 s, so when Call Mode stops asking,
+the lamp comes back by itself. Other programs can read `callmode/state`
+(`{"in_call": true, "real_mute": false}`) on the lamp's bus.
+
 ## Options
 
 | Option | Default | |
@@ -78,11 +118,9 @@ callmode run --real-mute
 | `--detect mic\|manual` | `mic` on macOS | `manual`: only Enter or `callmode/call` |
 | `--keys` | off | Enter starts and ends a call |
 | `--real-mute` | off | close the real lamp's microphone (needs a pairing) |
-| `--toward` | `-0.8` | where the lamp turns, -1 left to 1 right |
+| `--toward` | `-0.8` | where a real lamp turns, -1 left to 1 right |
 | `--colour`, `--level` | `red`, `2` | the ON AIR light |
 | `--on-after`, `--off-after` | `2`, `5` | seconds before a call counts as started or over |
-
-Other programs can read `callmode/state` (`{"in_call": true, "real_mute": false}`) on the lamp's bus.
 
 ## Tests
 
@@ -90,12 +128,22 @@ Other programs can read `callmode/state` (`{"in_call": true, "real_mute": false}
 uv pip install -e '.[test]' && pytest
 ```
 
-The tests run without a lamp, on the SDK's fake bridge and `lampos`' fake lamp: the order of
-privacy steps, the held pose, the light, visitors, the line after a call, a mute lifted by a hand,
-and stopping mid-call.
+The tests run without a lamp, on the SDK's fake bridge (and `lampos`' fake lamp when installed): the
+order of privacy steps, the held pose, the light, visitors, the line after a call, a line the lamp
+can't say, a mute lifted by a hand, and stopping mid-call.
+
+## Known limits
+
+- On `pai sim` the base doesn't turn (the simulated body ignores `toward`) and the mute is simulated.
+- Looking down, a real lamp's camera may miss someone standing beside the desk.
+- Other skills could still speak during a call; muting the lamp's speaker too is next.
 
 ## What's next
 
 - Calls on your **phone**, from the lamp's camera or a phone automation that flips `callmode/call`.
-- Mute the lamp's **speaker** during a call too, so no proactive skill can talk over it.
+- Mute the lamp's **speaker** during a call too.
 - Start Call Mode from your **calendar**, a minute before a meeting.
+
+## License
+
+MIT

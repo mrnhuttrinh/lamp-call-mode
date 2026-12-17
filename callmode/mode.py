@@ -205,8 +205,11 @@ class CallMode:
             self.log(f"nod: dropped ({error})")
         line = summary(seconds, self.visits)
         if line:
-            said = pai.say(line)
-            self.log(f"said: {line!r} ({said.get('outcome')})")
+            try:
+                said = pai.say(line)
+                self.log(f"said: {line!r} ({said.get('outcome')})")
+            except pai.LampError as error:  # a line not said mustn't end the watching
+                self.log(f"said: nothing ({error}); it was {line!r}")
         return line
 
     def _shush(self) -> None:

@@ -1,3 +1,4 @@
+import sys
 import time
 from datetime import datetime
 
@@ -5,7 +6,9 @@ import pai
 import pytest
 from pai.testing import FakeBody, FakeRing, lamp_bridge
 
-from callmode.detect import CallSwitch, Steady
+from callmode import __version__
+from callmode.cli import main
+from callmode.detect import CallSwitch, MicInUse, Steady
 from callmode.mode import CallMode, Look, Visit, Visitors, summary
 from callmode.privacy import LamposPrivacy, SimulatedPrivacy
 
@@ -61,6 +64,24 @@ def calls(bridge, service: str) -> list:
 
 def reading_asks(bridge) -> list:
     return [r for r in calls(bridge, "body/mood") if r.get("mood") == "reading"]
+
+
+# The command and the Mac
+
+
+def test_the_command_says_its_version(capsys):
+    with pytest.raises(SystemExit) as stop:
+        main(["--version"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out.strip() == f"callmode {__version__}"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="CoreAudio is macOS's")
+def test_the_macs_microphones_can_be_read():
+    microphones = MicInUse()
+    devices = microphones.devices()  # a Mac with none gives an empty list, not an error
+    assert all(isinstance(device.name, str) and isinstance(device.in_use, bool) for device in devices)
+    assert microphones() == any(device.in_use for device in devices)
 
 
 # The steady reading
@@ -168,6 +189,18 @@ def test_a_visitor_is_shushed_silently_and_told_after(bridge):
     assert calls(bridge, "voice/say") == []  # nothing said during the call
     clock.now += 10
     assert mode.end() == "Welcome back. Someone came by at 3:10 pm."
+
+
+def test_a_line_the_lamp_cannot_say_does_not_stop_call_mode(bridge):
+    events: list[str] = []
+    clock = Clock()
+    mode = CallMode(RecordingPrivacy(events), log=events.append, clock=clock)
+    mode.start()
+    bridge.remove_service("voice/say")
+    clock.now += 120
+    assert mode.end() == "Welcome back. That call took 2 minutes."
+    assert any(event.startswith("said: nothing") for event in events)
+    assert mode.active is False
 
 
 def test_stopping_mid_call_opens_the_ears_and_says_nothing(bridge):
