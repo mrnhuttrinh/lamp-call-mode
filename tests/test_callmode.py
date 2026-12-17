@@ -1,0 +1,206 @@
+import time
+from datetime import datetime
+
+import pai
+import pytest
+from pai.testing import FakeBody, FakeRing, lamp_bridge
+
+from callmode.detect import CallSwitch, Steady
+from callmode.mode import CallMode, Look, Visit, Visitors, summary
+from callmode.privacy import LamposPrivacy, SimulatedPrivacy
+
+TWO_FACES = {"faces": [{"id": "a", "confidence": 0.9}, {"id": "b", "confidence": 0.8}]}
+ONE_FACE = {"faces": [{"id": "a", "confidence": 0.9}]}
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class RecordingPrivacy(SimulatedPrivacy):
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def close_ears(self) -> str:
+        self.events.append("ears closed")
+        return "microphone: closed"
+
+    def open_ears(self) -> str:
+        self.events.append("ears open")
+        return "microphone: open"
+
+
+def wait_until(ready, timeout: float = 3.0) -> None:
+    end = time.monotonic() + timeout
+    while not ready():
+        if time.monotonic() > end:
+            raise AssertionError("timed out")
+        time.sleep(0.02)
+
+
+@pytest.fixture
+def bridge():
+    fake = lamp_bridge(fast=True)
+    FakeBody(fake)
+    FakeRing(fake)
+    fake.add_topic("humans/faces/tracked", "lamp_msgs/Faces", kind="latest")
+    try:
+        with pai.connect(f"127.0.0.1:{fake.port}"):
+            yield fake
+    finally:
+        fake.close()
+
+
+def calls(bridge, service: str) -> list:
+    return [request for name, request in list(bridge.calls) if name == service]
+
+
+def reading_asks(bridge) -> list:
+    return [r for r in calls(bridge, "body/mood") if r.get("mood") == "reading"]
+
+
+# The steady reading
+
+
+def test_a_reading_counts_only_once_it_has_held():
+    steady = Steady(on_after=2, off_after=5)
+    assert steady.update(True, 0) is False
+    assert steady.update(True, 1.9) is False
+    assert steady.update(True, 2.0) is True
+    assert steady.update(False, 3) is True  # a moment's silence
+    assert steady.update(True, 4) is True  # ...and it's back: the clock starts again
+    assert steady.update(False, 5) is True
+    assert steady.update(False, 9.9) is True
+    assert steady.update(False, 10) is False
+
+
+def test_the_switch_hears_only_its_own_messages():
+    switch = CallSwitch()
+    switch.heard({"hello": "callmode"})
+    assert switch.on is False
+    switch.heard({"in_call": True})
+    assert switch.on is True
+    switch.heard({"in_call": "yes"})
+    assert switch.on is True
+    assert switch.toggle() is False
+
+
+# What the lamp says after
+
+
+def test_a_short_quiet_call_needs_no_words():
+    assert summary(20, []) is None
+
+
+def test_the_line_after_a_call():
+    assert summary(65, []) == "Welcome back. That call took 1 minute."
+    assert summary(30, [Visit(datetime(2026, 12, 17, 15, 10))]) == "Welcome back. Someone came by at 3:10 pm."
+    two = [Visit(datetime(2026, 12, 17, 9, 5)), Visit(datetime(2026, 12, 17, 12, 30))]
+    assert summary(23 * 60, two) == "Welcome back. That call took 23 minutes. Someone came by 2 times, at 9:05 am and 12:30 pm."
+
+
+# Visitors
+
+
+def test_one_visit_per_arrival():
+    visitors = Visitors(arrive=1.5, leave=10)
+    visitors.heard(ONE_FACE, now=0)
+    assert visitors.arrived(1) is False
+    visitors.heard(TWO_FACES, now=2)
+    assert visitors.arrived(3.4) is False
+    assert visitors.arrived(3.5) is True
+    assert visitors.arrived(4) is False  # the same visit
+    visitors.heard(ONE_FACE, now=5)
+    assert visitors.arrived(14) is False
+    assert visitors.arrived(15) is False  # gone ten seconds: the visit is over
+    visitors.heard(TWO_FACES, now=20)
+    assert visitors.arrived(21.5) is True  # a second visit
+
+
+def test_an_unsure_face_is_not_a_visitor():
+    visitors = Visitors(arrive=0)
+    visitors.heard({"faces": [{"id": "a", "confidence": 0.9}, {"id": "b", "confidence": 0.2}]}, now=0)
+    assert visitors.arrived(1) is False
+
+
+# A whole call, on a fake lamp
+
+
+def test_a_call_closes_the_ears_before_anything_shows(bridge):
+    events: list[str] = []
+    clock = Clock()
+    mode = CallMode(RecordingPrivacy(events), Look(toward=-0.8, colour="red", level=2), log=events.append, clock=clock)
+    mode.start()
+    try:
+        assert events.index("ears closed") < events.index("light: ON AIR, red at 2")
+        wait_until(lambda: len(reading_asks(bridge)) >= 2)  # said again, so the body keeps it
+        assert reading_asks(bridge)[0] == {"mood": "reading", "level": 0, "toward": -0.8}
+        wait_until(lambda: pai.latest("light/drawn") == {"on": True, "colour": "red", "level": 2})
+        assert pai.latest("callmode/state") == {"in_call": True, "real_mute": False}
+    finally:
+        clock.now += 65
+        line = mode.end()
+    assert line == "Welcome back. That call took 1 minute."
+    assert events.index("ears open") < events.index(f"said: {line!r} (spoken)")
+    assert {"gesture": "nod", "priority": "skill", "source": "skill:call-mode"} in calls(bridge, "body/mood")
+    assert calls(bridge, "voice/say")[-1]["text"] == line
+    asked = len(reading_asks(bridge))
+    time.sleep(0.7)
+    assert len(reading_asks(bridge)) == asked  # the pose is let go
+    wait_until(lambda: pai.latest("callmode/state") == {"in_call": False, "real_mute": False})
+
+
+def test_a_visitor_is_shushed_silently_and_told_after(bridge):
+    events: list[str] = []
+    clock = Clock()
+    mode = CallMode(RecordingPrivacy(events), log=events.append, clock=clock,
+                    wall=lambda: datetime(2026, 12, 17, 15, 10))
+    mode.start()
+    mode.visitors.heard(TWO_FACES, now=clock())
+    clock.now += 2
+    mode.tick()
+    assert [visit.at for visit in mode.visits] == [datetime(2026, 12, 17, 15, 10)]
+    wait_until(lambda: any(r.get("gesture") == "headshake" for r in calls(bridge, "body/mood")))
+    assert calls(bridge, "voice/say") == []  # nothing said during the call
+    clock.now += 10
+    assert mode.end() == "Welcome back. Someone came by at 3:10 pm."
+
+
+def test_stopping_mid_call_opens_the_ears_and_says_nothing(bridge):
+    events: list[str] = []
+    mode = CallMode(RecordingPrivacy(events), log=events.append, clock=Clock())
+    mode.start()
+    assert mode.end(quiet=True) is None
+    assert events.count("ears open") == 1
+    assert calls(bridge, "voice/say") == []
+    assert mode.active is False
+
+
+# The real mute, on lampos' fake lamp
+
+
+def test_the_real_mute_holds_lifts_and_hears_a_hand():
+    lampos_testing = pytest.importorskip("lampos.testing")
+    fakes = []
+
+    async def connect():
+        fake = lampos_testing.FakeLamp(grants=("hear",))
+        await fake.__aenter__()
+        fakes.append(fake)
+        return await fake.connect()
+
+    privacy = LamposPrivacy(connect)
+    try:
+        assert privacy.close_ears() == "microphone: closed (held)"
+        assert fakes[0].asked("listen.set") == [{"on": False}]
+        assert privacy.hand_lifted() is False
+        privacy.run(fakes[0].hand_on_head())
+        wait_until(privacy.hand_lifted)
+        assert privacy.open_ears() == "microphone: open (nothing_held)"
+    finally:
+        privacy.run(fakes[0].__aexit__(None, None, None))
+        privacy.close()

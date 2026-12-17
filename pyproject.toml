@@ -1,0 +1,23 @@
+[project]
+name = "lamp-call-mode"
+version = "0.1.0"
+description = "Call Mode for the Autonomous Lamp: on a call, the lamp closes its ears, looks away and shows ON AIR."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["physical-ai-sdk==0.1.113rc3"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+callmode = "callmode.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["callmode"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
