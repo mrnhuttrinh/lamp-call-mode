@@ -77,7 +77,8 @@ each, and exits non-zero on a failure.
    and says so. To close the lamp's own microphone, pair this computer through lamp-control with the
    `hear` grant, using the `lampos` SDK's `set_listening`:
    ```sh
-   uv pip install "git+https://github.com/autonomous-ai/physical-ai@main#subdirectory=os/crates/tasks/script-helper"
+   GIT_LFS_SKIP_SMUDGE=1 uv pip install "git+https://github.com/autonomous-ai/physical-ai@main#subdirectory=os/crates/tasks/script-helper"
+   # GIT_LFS_SKIP_SMUDGE=1: the repo keeps large files in Git LFS, and without it the install stops on them
    lamp pair 12345678 --pin <the pin the app shows> --host lamp-1a2b.local   # a pairing code that grants hear
    callmode selftest --real-mute   # also checks the lamp reports its microphone closed, then open
    callmode run --real-mute
