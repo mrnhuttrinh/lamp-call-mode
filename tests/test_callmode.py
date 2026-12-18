@@ -12,6 +12,7 @@ from callmode.cli import main
 from callmode.detect import CallSwitch, MicInUse, Steady
 from callmode.mode import CallMode, Look, Visit, Visitors, summary
 from callmode.privacy import LamposPrivacy, SimulatedPrivacy
+from callmode.selftest import selftest
 
 TWO_FACES = {"faces": [{"id": "a", "confidence": 0.9}, {"id": "b", "confidence": 0.8}]}
 ONE_FACE = {"faces": [{"id": "a", "confidence": 0.9}]}
@@ -253,6 +254,19 @@ def test_a_line_the_lamp_cannot_say_does_not_stop_call_mode(bridge):
     assert mode.end() == "Welcome back. That call took 2 minutes."
     assert any(event.startswith("said: nothing") for event in events)
     assert mode.active is False
+
+
+def test_a_self_test_stopped_part_way_opens_the_ears_and_lets_go(bridge):
+    events: list[str] = []
+
+    def ctrl_c(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        selftest(RecordingPrivacy(events), out=[].append, pause=ctrl_c)
+    assert events == ["ears closed", "ears open"]
+    wait_until(lambda: pai.latest("callmode/state") == {"in_call": False, "real_mute": False})
+    wait_until(lambda: not red(pai.latest("light/drawn")))
 
 
 def test_stopping_mid_call_opens_the_ears_and_says_nothing(bridge):

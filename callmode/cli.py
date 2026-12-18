@@ -109,6 +109,7 @@ def _keys(switch: CallSwitch) -> None:
 def _selftest(args: argparse.Namespace) -> int:
     from .selftest import selftest
 
+    signal.signal(signal.SIGTERM, _stop)  # as for `run`: the call ends and the ears open first
     privacy: Privacy = LamposPrivacy.paired(args.lamp, args.host) if args.real_mute else SimulatedPrivacy()
     try:
         with pai.connect():

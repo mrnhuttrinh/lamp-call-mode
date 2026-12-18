@@ -46,47 +46,53 @@ def _mute() -> dict[str, Any] | None:
         return None
 
 
-def selftest(privacy: Privacy, look: Look = Look(), out: Callable[[str], None] = print) -> int:
-    """Returns the number of failed checks."""
+def selftest(privacy: Privacy, look: Look = Look(), out: Callable[[str], None] = print,
+             pause: Callable[[float], None] = time.sleep) -> int:
+    """Returns the number of failed checks. Stopped part way, the call ends quietly first."""
     report = Report(out)
     steps: list[str] = []
     mode = CallMode(privacy, look, log=steps.append)
     out(f"Call Mode self-test ({'real' if privacy.real else 'simulated'} mute). Stand the lamp up and keep clear of it.")
 
-    before = _joints()
-    out("1. A call starts")
-    mode.start()
-    time.sleep(3.5)
-    for step in steps:
-        if step.startswith(("microphone", "light")):
-            report.check(None if "simulated" in step else "failed" not in step and "not shown" not in step, step)
-    drawn = pai.latest("light/drawn")
-    report.check(drawn == {"on": True, "colour": look.colour, "level": look.level}, "the ring shows ON AIR", f"light/drawn is {drawn}")
-    during = _joints()
-    pitch, yaw = _moved(before, during, "head_pitch"), _moved(before, during, "base_yaw")
-    if pitch is None:
-        report.check(None, "head", "no body/joint_states to read")
-    else:
-        report.check(abs(pitch) >= 3, "the head looks down", f"head pitch moved {pitch:+.1f} degrees")
-        report.check(None, "the base turns aside", f"base yaw moved {yaw:+.1f} degrees (pai sim doesn't turn it)")
-    if privacy.real:
-        mute = _mute()
-        report.check(bool(mute and mute.get("muted")), "the lamp says its microphone is closed", f"voice/mute is {mute}")
+    try:
+        before = _joints()
+        out("1. A call starts")
+        mode.start()
+        pause(3.5)
+        for step in steps:
+            if step.startswith(("microphone", "light")):
+                report.check(None if "simulated" in step else "failed" not in step and "not shown" not in step, step)
+        drawn = pai.latest("light/drawn")
+        report.check(drawn == {"on": True, "colour": look.colour, "level": look.level}, "the ring shows ON AIR", f"light/drawn is {drawn}")
+        during = _joints()
+        pitch, yaw = _moved(before, during, "head_pitch"), _moved(before, during, "base_yaw")
+        if pitch is None:
+            report.check(None, "head", "no body/joint_states to read")
+        else:
+            report.check(abs(pitch) >= 3, "the head looks down", f"head pitch moved {pitch:+.1f} degrees")
+            report.check(None, "the base turns aside", f"base yaw moved {yaw:+.1f} degrees (pai sim doesn't turn it)")
+        if privacy.real:
+            mute = _mute()
+            report.check(bool(mute and mute.get("muted")), "the lamp says its microphone is closed", f"voice/mute is {mute}")
 
-    out("2. Someone comes by")
-    mode.visitors.heard(TWO_FACES)
-    time.sleep(mode.visitors.arrive + 0.3)
-    mode.tick()
-    report.check(len(mode.visits) == 1, "the visit is noted", f"{len(mode.visits)} visit(s)")
-    time.sleep(6)  # the head shake plays
+        out("2. Someone comes by")
+        mode.visitors.heard(TWO_FACES)
+        pause(mode.visitors.arrive + 0.3)
+        mode.tick()
+        report.check(len(mode.visits) == 1, "the visit is noted", f"{len(mode.visits)} visit(s)")
+        pause(6)  # the head shake plays
 
-    out("3. The call ends")
-    line = mode.end()
+        out("3. The call ends")
+        line = mode.end()
+    finally:
+        if mode.active:  # stopped part way (Ctrl-C, kill): never leave the lamp deaf or on air
+            mode.end(quiet=True)
+            out("Stopped part way: the microphone is open again and the lamp lets go.")
     for step in steps:
         if step.startswith(("said", "nod")):
             report.check("spoken" in step if step.startswith("said") else False, step)
     report.check(bool(line and "came by" in line), "the line after the call", repr(line))
-    time.sleep(1)
+    pause(1)
     drawn = pai.latest("light/drawn") or {}
     on_air = bool(drawn.get("on")) and drawn.get("colour") == look.colour and drawn.get("level") == look.level
     report.check(not on_air, "the ON AIR light is gone", f"light/drawn is {drawn}")
