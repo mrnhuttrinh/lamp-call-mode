@@ -7,6 +7,8 @@ import ctypes
 import struct
 import sys
 import threading
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -111,26 +113,42 @@ class Steady:
 class CallSwitch:
     """The lamp-bus topic ``callmode/call``: ``{"in_call": true}`` starts a call by hand
     and ``false`` ends it. Flip it with ``pai pub``, the Enter key, or any program,
-    such as a phone automation that knows a call began."""
+    such as a phone automation that knows a call began.
+
+    ``callmode relay`` on a Mac says it again every few seconds with ``hold_s``: a call
+    it said is on lapses if nothing more is heard for that long (the Mac slept, the relay
+    was killed), so the lamp is never left showing ON AIR for a call that ended unseen.
+    It also says ``mute``: ``"real"`` when it holds the lamp's microphone closed itself."""
 
     TOPIC = "callmode/call"
 
-    def __init__(self) -> None:
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._on = False
+        self._until: float | None = None  # a held call lapses then, unless said again
         self._lock = threading.Lock()
+        self.clock = clock
+        self.mute: str | None = None  # the relay's word on the microphone, if a relay drives this
+        self.utc_offset: int | None = None  # the relay's clock, minutes from UTC: the times said are the Mac's
+        self.lapsed = False  # set once as a held call lapses, for the log
+        self.held: float | None = None  # how long the last held call was held for
 
     @property
     def on(self) -> bool:
         with self._lock:
+            if self._on and self._until is not None and self.clock() >= self._until:
+                self._on, self._until, self.lapsed = False, None, True
             return self._on
 
-    def set(self, on: bool) -> None:
+    def set(self, on: bool, hold: float | None = None) -> None:
         with self._lock:
             self._on = on
+            self._until = self.clock() + hold if on and hold else None
+            if on and hold:
+                self.held = hold
 
     def toggle(self) -> bool:
         with self._lock:
-            self._on = not self._on
+            self._on, self._until = not self._on, None
             return self._on
 
     def attach(self) -> None:
@@ -143,5 +161,13 @@ class CallSwitch:
         pai.subscribe(self.TOPIC, self.heard, timeout=5)
 
     def heard(self, message: Any) -> None:
-        if isinstance(message, dict) and isinstance(message.get("in_call"), bool):
-            self.set(message["in_call"])
+        if not isinstance(message, dict) or not isinstance(message.get("in_call"), bool):
+            return
+        hold = message.get("hold_s")
+        hold = float(hold) if isinstance(hold, (int, float)) and not isinstance(hold, bool) and 0 < hold <= 3600 else None
+        mute = message.get("mute")
+        self.mute = mute if mute in ("real", "simulated") else None
+        offset = message.get("utc_offset_min")
+        if isinstance(offset, int) and not isinstance(offset, bool) and -24 * 60 < offset < 24 * 60:
+            self.utc_offset = offset
+        self.set(message["in_call"], hold)

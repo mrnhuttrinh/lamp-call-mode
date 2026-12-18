@@ -43,6 +43,35 @@ class SimulatedPrivacy:
         pass
 
 
+class RelayedPrivacy:
+    """On the lamp itself (``callmode deploy``): no program on the lamp can close its
+    microphone, so the relay on the Mac holds it, through ``lampos``, when it runs with
+    ``--real-mute``. This only says which, from what the relay put in ``callmode/call``."""
+
+    def __init__(self, switch: Any) -> None:
+        self.switch = switch
+
+    @property
+    def real(self) -> bool:
+        return self.switch.mute == "real"
+
+    def close_ears(self) -> str:
+        if self.real:
+            return "microphone: closed by the relay on the Mac"
+        if self.switch.mute == "simulated":
+            return "microphone: simulated close (run the relay with --real-mute to close it)"
+        return "microphone: simulated close (start the call with `callmode relay --real-mute` to close it)"
+
+    def open_ears(self) -> str:
+        return "microphone: opened by the relay on the Mac" if self.real else "microphone: simulated open"
+
+    def hand_lifted(self) -> bool:
+        return False  # the relay hears the lamp say so, and logs it there
+
+    def close(self) -> None:
+        pass
+
+
 class LamposPrivacy:
     real = True
 

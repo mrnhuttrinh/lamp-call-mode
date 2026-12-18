@@ -14,9 +14,9 @@ from pai.testing import FakeBody, FakeRing, lamp_bridge
 
 from callmode import __version__, cli
 from callmode.cli import main
-from callmode.detect import CallSwitch, MicInUse, Steady
+from callmode.detect import CallSwitch, InputDevice, MicInUse, Steady
 from callmode.mode import CallMode, Look, Visit, Visitors, away_from, summary
-from callmode.privacy import LamposPrivacy, SimulatedPrivacy
+from callmode.privacy import LamposPrivacy, RelayedPrivacy, SimulatedPrivacy
 from callmode.selftest import selftest
 
 TWO_FACES = {"faces": [{"id": "a", "confidence": 0.9}, {"id": "b", "confidence": 0.8}]}
@@ -167,6 +167,37 @@ def test_the_switch_listens_without_a_false_alarm(bridge, caplog):
         wait_until(lambda: switch.on)
     finally:
         other.close()
+
+
+def test_a_call_the_relay_said_lapses_when_it_goes_quiet():
+    clock = Clock()
+    switch = CallSwitch(clock=clock)
+    switch.heard({"in_call": True, "hold_s": 20, "mute": "real", "utc_offset_min": 420, "from": "relay"})
+    assert switch.on and switch.mute == "real" and switch.utc_offset == 420
+    clock.now += 19
+    switch.heard({"in_call": True, "hold_s": 20, "mute": "real"})  # said again: held 20 s more
+    clock.now += 19
+    assert switch.on and not switch.lapsed
+    clock.now += 1
+    assert switch.on is False and switch.lapsed  # the Mac slept, or the relay was killed
+    switch.heard({"in_call": True})  # by hand, with no hold: on until said off
+    clock.now += 3600
+    assert switch.on
+    switch.heard({"in_call": True, "hold_s": -5})  # a hold that makes no sense is no hold
+    clock.now += 3600
+    assert switch.on
+
+
+def test_on_the_lamp_the_mute_is_said_as_the_relay_holds_it():
+    switch = CallSwitch()
+    privacy = RelayedPrivacy(switch)
+    assert privacy.real is False and "simulated" in privacy.close_ears()
+    switch.heard({"in_call": True, "mute": "real"})
+    assert privacy.real is True
+    assert privacy.close_ears() == "microphone: closed by the relay on the Mac"
+    assert privacy.open_ears() == "microphone: opened by the relay on the Mac"
+    switch.heard({"in_call": True, "mute": "simulated"})
+    assert privacy.close_ears().startswith("microphone: simulated close (run the relay with --real-mute")
 
 
 # Where it turns
@@ -443,7 +474,148 @@ def test_the_real_mute_holds_lifts_and_hears_a_hand():
         privacy.close()
 
 
-def test_toward_is_auto_or_a_place(capsys):
+# Call Mode on the lamp itself, and the relay on the Mac
+
+
+def run_until_stopped(command, args, room) -> list[str]:
+    """Run a watching command (it loops until Ctrl-C) with ``room`` acting in a thread."""
+    went_wrong: list[str] = []
+
+    def act() -> None:
+        try:
+            room()
+        except Exception as error:
+            went_wrong.append(repr(error))
+        finally:
+            _thread.interrupt_main()  # Ctrl-C
+
+    threading.Thread(target=act, daemon=True).start()
+    with pytest.raises(KeyboardInterrupt):
+        command(args)
+    return went_wrong
+
+
+class Microphone:
+    """This Mac's microphones, as the test says they are."""
+
+    open = False
+
+    def __init__(self) -> None:
+        pass
+
+    def devices(self) -> list:
+        return [InputDevice(1, "Test mic", Microphone.open)]
+
+    def __call__(self) -> bool:
+        return Microphone.open
+
+
+def test_the_relay_tells_the_lamp_of_each_call_and_lets_go(monkeypatch, sigterm):
+    fake = lamp_bridge(fast=True)
+    lines: list[str] = []
+    monkeypatch.setattr(cli, "log", lines.append)
+    monkeypatch.setattr(cli, "MicInUse", Microphone)
+    monkeypatch.setattr(cli, "SAY_EVERY", 0.2)
+    monkeypatch.setattr(cli, "CHECK_AFTER", 0.3)
+    monkeypatch.setenv("ROBOT", f"127.0.0.1:{fake.port}")
+    Microphone.open = False
+    args = cli.parser().parse_args(["relay", "--detect", "mic", "--on-after", "0", "--off-after", "0"])
+
+    def said() -> list[dict]:
+        return [payload for topic, payload in list(fake.published) if topic == CallSwitch.TOPIC]
+
+    def room() -> None:
+        wait_until(lambda: any(line.startswith("relaying calls") for line in lines))
+        Microphone.open = True
+        wait_until(lambda: "call started" in lines)
+        wait_until(lambda: sum(1 for m in said() if m["in_call"]) >= 3)  # said, and said again
+        wait_until(lambda: any(line.startswith("lamp: no Call Mode there") for line in lines))
+        Microphone.open = False
+        wait_until(lambda: "call ended" in lines)
+        wait_until(lambda: said()[-1]["in_call"] is False)
+
+    try:
+        went_wrong = run_until_stopped(cli.relay, args, room)
+    finally:
+        fake.close()
+    assert went_wrong == [], lines
+    on = next(m for m in said() if m["in_call"])
+    assert on["hold_s"] == cli.HOLD and on["mute"] == "simulated" and on["from"] == "relay"
+    assert isinstance(on["utc_offset_min"], int)
+    assert lines.index("microphone: simulated close (pair a real lamp and add --real-mute to close it)") > lines.index("call started")
+    assert said()[-1]["in_call"] is False  # and at the end, it lets go
+
+
+def test_call_mode_on_the_lamp_follows_the_relay_and_ends_a_call_it_stops_hearing(monkeypatch, sigterm):
+    fake = lamp_bridge(fast=True)
+    FakeBody(fake)
+    FakeRing(fake)
+    fake.add_topic("humans/faces/tracked", "lamp_msgs/Faces", kind="latest")
+    lines: list[str] = []
+    monkeypatch.setattr(cli, "log", lines.append)
+    monkeypatch.setenv("ROBOT", f"127.0.0.1:{fake.port}")
+    args = cli.parser().parse_args(["run", "--on-lamp", "--detect", "manual"])
+
+    def relay_says(message: dict) -> None:
+        other = pai.client.connect("127.0.0.1", fake.port)
+        try:
+            other.publish(CallSwitch.TOPIC, message)
+            other.flush()
+        finally:
+            other.close()
+
+    def room() -> None:
+        wait_until(lambda: any(line.startswith("Call Mode") and "on the lamp" in line for line in lines))
+        relay_says({"in_call": True, "hold_s": 0.6, "mute": "real", "utc_offset_min": 0, "from": "relay"})
+        wait_until(lambda: "call started" in lines)
+        wait_until(lambda: any(line.startswith("call ended") for line in lines), timeout=4)  # nothing more said
+
+    try:
+        went_wrong = run_until_stopped(cli.watch, args, room)
+    finally:
+        fake.close()
+    assert went_wrong == [], lines
+    assert "microphone: closed by the relay on the Mac" in lines
+    assert "switch: nothing heard from the relay for 0.6 s; the call is taken as over" in lines
+
+
+def test_the_program_put_on_the_lamp_needs_only_python_and_pai(tmp_path):
+    argv = ["run", "--on-lamp", "--detect", "manual", "--colour", "red", "--level", "2", "--toward", "auto"]
+    folder = cli.stage(tmp_path / "call-mode", argv)
+    assert sorted(path.name for path in folder.iterdir()) == ["callmode", "main.py"]
+    assert not list(folder.rglob("__pycache__"))
+    check = f"""
+import importlib.abc, sys
+import pai  # the lamp has pai and what it needs; nothing else is installed there
+allowed = set(sys.stdlib_module_names) | {{name.split(".")[0] for name in sys.modules}} | {{"callmode"}}
+
+class NotOnTheLamp(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        if name.split(".")[0] not in allowed:
+            raise ImportError("not on the lamp: " + name)
+
+sys.meta_path.insert(0, NotOnTheLamp())
+sys.platform = "linux"
+import callmode, callmode.cli, callmode.detect, callmode.mode, callmode.privacy, callmode.selftest
+assert callmode.__file__.startswith({str(folder)!r}), callmode.__file__
+args = callmode.cli.parser().parse_args({argv!r})
+assert args.on_lamp and args.toward is None, args
+compile(open("main.py").read(), "main.py", "exec")
+print("ok")
+"""
+    import subprocess
+
+    done = subprocess.run([sys.executable, "-c", check], cwd=folder, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
+    assert f"sys.exit(main({argv!r}))" in (folder / "main.py").read_text()
+
+
+def test_the_lamp_mode_takes_no_mac_options(capsys):
+    for extra in (["--real-mute"], ["--keys"], ["--detect", "mic"]):
+        with pytest.raises(SystemExit) as stop:
+            main(["run", "--on-lamp", *(["--detect", "manual"] if extra[0] != "--detect" else []), *extra])
+        assert stop.value.code == 2
+    assert "--on-lamp listens for the relay only" in capsys.readouterr().err
     for bad in ("left", "1.5"):
         with pytest.raises(SystemExit):
             main(["run", "--toward", bad])
