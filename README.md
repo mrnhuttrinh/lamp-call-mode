@@ -15,7 +15,7 @@ ends, it turns back to you.
 
 | When | The lamp |
 |---|---|
-| **A call starts** | Closes its microphone, looks down at the desk, away from you (a real lamp also turns aside), and lights a soft red **ON AIR** for the people around you. It says nothing. |
+| **A call starts** | Closes its microphone, looks down at the desk, away from you (a real lamp can also turn aside: see *Known limits*), and lights a soft red **ON AIR** for the people around you. It says nothing. |
 | **Someone comes to your desk** | Shakes its head and brightens the ON AIR light for a few seconds, without making a sound, so nothing reaches your call. It notes the time. |
 | **The call ends** | Lets the pose go, opens its microphone, nods, and says one line: *"Welcome back. That call took 23 minutes. Someone came by at 3:10 pm."* |
 
@@ -51,7 +51,8 @@ callmode run --keys             # press Enter to start a call, Enter again to en
 Then play a visitor while a call is on, or let the demo do it all on cue:
 
 ```sh
-pai pub humans/faces/tracked '{"faces":[{"id":"a","confidence":0.9},{"id":"b","confidence":0.9}]}'
+pai pub humans/faces/tracked '{"faces":[{"id":"a","confidence":0.9},{"id":"b","confidence":0.9}]}'  # someone comes by
+pai pub humans/faces/tracked '{"faces":[{"id":"a","confidence":0.9}]}'  # ...and leaves: after 10 s a new visit counts
 python demo/run_demo.py --auto  # with `callmode run --detect manual` running: call, visitor, end
 ```
 
@@ -83,6 +84,8 @@ each, and exits non-zero on a failure.
    callmode selftest --real-mute   # also checks the lamp reports its microphone closed, then open
    callmode run --real-mute
    ```
+   `lampos` itself warns: on lamp software 11716 or older, a mute held while the lamp was answering
+   once crashed its voice, which then stayed muted until a tap on the head. Update the lamp first.
 
 If you run the *full virtual lamp* in a browser with its microphone on, your Mac's microphone is
 always in use, so use `callmode run --detect manual --keys` with it.
@@ -119,7 +122,9 @@ humans/faces/tracked ──┘   (2 s on,              ├─ body/mood: reading
 
 The pose uses the body's *reading* mood: the lamp looks down at the desk and its eyes stop lifting
 its head to your face. It holds only while asked again within 1.5 s, so when Call Mode stops asking,
-the lamp comes back by itself. Other programs can read `callmode/state`
+the lamp comes back by itself. If the lamp goes away (a restart, the Wi-Fi), Call Mode says so,
+keeps watching for calls, and shows a call that is still on again once the lamp is back. Other
+programs can read `callmode/state`
 (`{"in_call": true, "real_mute": false}`) on the lamp's bus.
 
 ## Commands and options
@@ -148,12 +153,16 @@ uv pip install -e '.[test]' && pytest
 ```
 
 The tests run without a lamp, on the SDK's fake bridge (and `lampos`' fake lamp when installed): the
-order of privacy steps, the held pose, the light, visitors, the line after a call, a line the lamp
-can't say, a mute lifted by a hand, and stopping mid-call.
+order of privacy steps, the held pose, the light, visitors (one as the call ends too), the line after
+a call, a line the lamp can't say, a mute lifted by a hand, stopping mid-call or mid-self-test, no lamp
+at all, and the lamp going away and coming back.
 
 ## Known limits
 
 - On `pai sim` the base doesn't turn (the simulated body ignores `toward`) and the mute is simulated.
+- The turn aside is the body's reading `toward`, which Autonomous' body notes list as not yet run on a
+  lamp. It needs a body that knows its gaze, and the body won't turn toward the side of the picture
+  where it last saw a face, so a real lamp may only look down.
 - Looking down, a real lamp's camera may miss someone standing beside the desk.
 - Other skills could still speak during a call; muting the lamp's speaker too is next.
 
