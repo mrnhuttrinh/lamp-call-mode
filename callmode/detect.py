@@ -135,10 +135,12 @@ class CallSwitch:
 
     def attach(self) -> None:
         """Listen on the open lamp. The topic is put on the bus first: a listener to a
-        topic nobody has published yet is not told of later messages."""
+        topic nobody has published yet is not told of later messages. Then its listener
+        waits, a few seconds at most, for the bridge to list it, instead of warning that
+        it isn't there yet and guessing at ``callmode/state``."""
         pai.publish(self.TOPIC, {"hello": "callmode"})
         pai.flush()
-        pai.subscribe(self.TOPIC, self.heard)
+        pai.subscribe(self.TOPIC, self.heard, timeout=5)
 
     def heard(self, message: Any) -> None:
         if isinstance(message, dict) and isinstance(message.get("in_call"), bool):

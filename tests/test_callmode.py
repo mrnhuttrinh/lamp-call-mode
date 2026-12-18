@@ -1,3 +1,4 @@
+import logging
 import sys
 import time
 from datetime import datetime
@@ -108,6 +109,23 @@ def test_the_switch_hears_only_its_own_messages():
     switch.heard({"in_call": "yes"})
     assert switch.on is True
     assert switch.toggle() is False
+
+
+def test_the_switch_listens_without_a_false_alarm(bridge, caplog):
+    pai.publish("callmode/state", {"in_call": False, "real_mute": False}, latest=True)  # kept from a run before
+    pai.flush()
+    wait_until(lambda: "callmode/state" in {t["topic"] for t in pai.topics()})
+    switch = CallSwitch()
+    with caplog.at_level(logging.WARNING):
+        switch.attach()
+    assert [r.getMessage() for r in caplog.records if "did you mean" in r.getMessage()] == []
+    other = pai.connect(f"127.0.0.1:{bridge.port}")  # another program, such as `pai pub`
+    try:
+        other.publish(CallSwitch.TOPIC, {"in_call": True})
+        other.flush()
+        wait_until(lambda: switch.on)
+    finally:
+        other.close()
 
 
 # What the lamp says after
