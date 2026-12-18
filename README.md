@@ -9,13 +9,23 @@ An entry for the [#1 Lamp Hackathon](https://www.autonomous.ai/lamp-hackathon) (
 <p align="center"><img src="docs/demo.gif" alt="The lamp in Mirror: warm before a call; red ON AIR with its head down during the call; a silent head shake when someone comes by; warm again after, with a nod and 'Welcome back. Someone came by at 4:15 pm.'" width="560"></p>
 <p align="center"><sub>Recorded on the Lamp simulator (<code>pai sim</code> + Mirror), cues from <code>demo/run_demo.py</code>. Uncut, 34 s. <a href="docs/demo.mp4">MP4</a> · <a href="docs/callmode-x.mp4">square video for social</a> (42 s, sound, quiet stretches at 3×)</sub></p>
 
+> **Try it in 60 seconds** (macOS or Linux, [uv](https://docs.astral.sh/uv/), no lamp needed):
+> ```sh
+> git clone https://github.com/mrnhuttrinh/lamp-call-mode && cd lamp-call-mode
+> uv venv --python 3.12 .venv && . .venv/bin/activate && uv pip install -e .
+> pai sim --background            # a simulated lamp: run the `export ROBOT=…` line it prints (`pai sim stop` ends it)
+> pai mirror                      # watch it in 3D
+> callmode run --keys             # Enter starts a call, Enter again ends it
+> ```
+> Have a lamp? [Install it on your lamp](#install-it-on-your-lamp).
+
 A smart lamp on your desk hears everything, including your calls. Call Mode makes it behave like a
 polite colleague instead: the moment a call starts, it stops listening and steps back. When the call
 ends, it turns back to you.
 
 | When | The lamp |
 |---|---|
-| **A call starts** | Closes its microphone, looks down at the desk, away from you (a real lamp can also turn aside: see *Known limits*), and lights a soft red **ON AIR** for the people around you. It says nothing. |
+| **A call starts** | Closes its microphone, looks down at the desk, and is asked to turn away from the side it last saw your face on (see *Known limits*). It lights a soft red **ON AIR** for the people around you, and says nothing. |
 | **Someone comes to your desk** | Shakes its head and brightens the ON AIR light for a few seconds, without making a sound, so nothing reaches your call. It notes the time. |
 | **The call ends** | Lets the pose go, opens its microphone, nods, and says one line: *"Welcome back. That call took 23 minutes. Someone came by at 3:10 pm."* |
 
@@ -87,6 +97,38 @@ each, and exits non-zero on a failure.
    `lampos` itself warns: on lamp software 11716 or older, a mute held while the lamp was answering
    once crashed its voice, which then stayed muted until a tap on the head. Update the lamp first.
 
+## Install it on your lamp
+
+`callmode run` drives the lamp from your Mac over Wi-Fi. To put Call Mode on the lamp itself,
+split it in two: the lamp shows the calls, and your Mac, the only one that knows its microphone is
+in use, tells it of each.
+
+```sh
+export ROBOT=lamp-1a2b.local    # Connect SDK on, as above
+callmode deploy                 # puts Call Mode on the lamp (pai deploy): it starts, and starts again after a restart
+callmode relay                  # on your Mac: each call, said to the lamp
+callmode relay --real-mute      # ...and the lamp's real microphone closed from here (paired with hear, as above)
+pai logs call-mode -f           # what it does on the lamp
+callmode undeploy               # take it off
+```
+
+- **What runs where.** On the lamp: the ON AIR light, the pose, visitors and the line after, with
+  Python's standard library and `pai` only. On the Mac: microphone detection (or `--keys`), and the
+  real mute, since no program on the lamp can close its microphone. `deploy` takes `--colour`,
+  `--level` and `--toward`; `relay` takes `--detect`, `--keys`, `--real-mute` and the timing options.
+- **If the Mac goes quiet.** The relay says the call's state again every 3 seconds. If the lamp hears
+  nothing for 20 seconds (the Mac slept, the relay was killed), it takes the call as over. A real mute
+  ends with the relay's connection anyway. If the lamp's program restarts mid-call, it catches up from
+  the next message.
+- **Times said** are your Mac's: the relay sends its time zone along.
+- With a relay running, start and end calls by hand with its `--keys`. A `pai pub callmode/call` is
+  overwritten by the relay's next message.
+- The relay checks, a few seconds into each call, that the lamp shows it, and tells you if no Call
+  Mode is there.
+
+Checked end to end on `pai sim`: deploy, then relay with Enter, a visitor, the lamp's program
+restarted mid-call, the relay killed, then undeploy. Not yet run on a real lamp.
+
 If you run the *full virtual lamp* in a browser with its microphone on, your Mac's microphone is
 always in use, so use `callmode run --detect manual --keys` with it.
 
@@ -111,12 +153,16 @@ humans/faces/tracked ──┘   (2 s on,              ├─ body/mood: reading
                             5 s off)             └─ after: nod, one line (pai.say)
 ```
 
+Installed on the lamp, the same `CallMode` runs there (`callmode run --on-lamp`), and `callmode relay`
+on the Mac is the left side: it turns the microphone's state into `callmode/call`
+(`{"in_call": true, "hold_s": 20, "mute": "real", …}`) and holds the real mute itself.
+
 | File | |
 |---|---|
 | `callmode/detect.py` | the Mac's microphone state (CoreAudio via ctypes), the steadying filter, the by-hand switch |
 | `callmode/mode.py` | what the lamp does as a call starts, while it goes on (visitors), and as it ends |
 | `callmode/privacy.py` | the microphone mute: simulated, or real through `lampos` |
-| `callmode/cli.py` | `callmode run`, `callmode doctor` and `callmode selftest` |
+| `callmode/cli.py` | the commands; `relay`, and `deploy`, which stages `main.py` with this package for `pai deploy` |
 | `callmode/selftest.py` | one short call on the lamp, each step checked against what the lamp reports |
 | `demo/run_demo.py` | the demo's cues on the simulator |
 
@@ -132,6 +178,8 @@ programs can read `callmode/state`
 | Command | |
 |---|---|
 | `callmode run` | watch for calls and put the lamp in Call Mode during each |
+| `callmode deploy` / `undeploy` | put Call Mode on the lamp itself, or take it off |
+| `callmode relay` | with Call Mode on the lamp: tell it of each call on this Mac |
 | `callmode doctor [--watch]` | microphones, the lamp, a real mute; `--watch`: each microphone change, live |
 | `callmode selftest [--real-mute]` | one short call on the lamp, each step checked |
 
@@ -142,7 +190,7 @@ programs can read `callmode/state`
 | `--detect mic\|manual` | `mic` on macOS | `manual`: only Enter or `callmode/call` |
 | `--keys` | off | Enter starts and ends a call |
 | `--real-mute` | off | close the real lamp's microphone (needs a pairing) |
-| `--toward` | `-0.8` | where a real lamp turns, -1 left to 1 right |
+| `--toward` | `auto` | where a real lamp turns: away from your face, or a place from -1 (left) to 1 (right) |
 | `--colour`, `--level` | `red`, `2` | the ON AIR light |
 | `--on-after`, `--off-after` | `2`, `5` | seconds before a call counts as started or over |
 
@@ -155,14 +203,17 @@ uv pip install -e '.[test]' && pytest
 The tests run without a lamp, on the SDK's fake bridge (and `lampos`' fake lamp when installed): the
 order of privacy steps, the held pose, the light, visitors (one as the call ends too), the line after
 a call, a line the lamp can't say, a mute lifted by a hand, stopping mid-call or mid-self-test, no lamp
-at all, and the lamp going away and coming back.
+at all, the lamp going away and coming back, turning away from your face, the relay and Call Mode on
+the lamp (a call that lapses when the relay goes quiet), and that the program `deploy` stages imports
+nothing but Python's standard library and `pai`.
 
 ## Known limits
 
 - On `pai sim` the base doesn't turn (the simulated body ignores `toward`) and the mute is simulated.
 - The turn aside is the body's reading `toward`, which Autonomous' body notes list as not yet run on a
-  lamp. It needs a body that knows its gaze, and the body won't turn toward the side of the picture
-  where it last saw a face, so a real lamp may only look down.
+  lamp, and it needs a body that knows its gaze. The body won't turn toward the side of the picture
+  where it last saw a face, so `--toward auto` picks the other side; with no face seen it turns left.
+  A real lamp may still only look down.
 - Looking down, a real lamp's camera may miss someone standing beside the desk.
 - Other skills could still speak during a call; muting the lamp's speaker too is next.
 
