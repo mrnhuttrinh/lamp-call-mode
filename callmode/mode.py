@@ -155,10 +155,15 @@ class CallMode:
         self._began = 0.0
         self._glow: Any = None
         self._told_lift = False
+        self._lock = threading.Lock()  # the show, between this and a head shake's thread
+        self._showing = False
+        self._flash: Any = None
 
     def start(self) -> None:
         """A call began: ears first, then the show."""
         self.active, self._began, self.visits, self._told_lift = True, self.clock(), [], False
+        with self._lock:
+            self._showing, self._flash = True, None
         self.visitors.reset()
         self.log("call started")
         self.log(self._safely(self.privacy.close_ears, "microphone"))
@@ -187,13 +192,16 @@ class CallMode:
         """The call is over: the show ends, the ears open, and, unless ``quiet``, the lamp
         turns back with a nod and one line. Returns that line."""
         seconds = self.clock() - self._began
+        with self._lock:  # a head shake still on its way now sees the call is over
+            self._showing, flash, self._flash = False, self._flash, None
         self.pose.stop()
-        if self._glow is not None:
-            try:
-                self._glow.release()
-            except pai.LampError:
-                pass  # the ring lets a light go by itself soon after
-            self._glow = None
+        for glow in (self._glow, flash):  # the ON AIR, and a brighter one for a visitor
+            if glow is not None:
+                try:
+                    glow.release()
+                except pai.LampError:
+                    pass  # the ring lets a light go by itself soon after
+        self._glow = None
         self.log(self._safely(self.privacy.open_ears, "microphone"))
         self.active = False
         self._say_state()
@@ -215,9 +223,17 @@ class CallMode:
 
     def _shush(self) -> None:
         """Silent, so nothing reaches the call: a small shake of the head and a brighter
-        ON AIR for a few seconds, then back as it was."""
+        ON AIR for a few seconds, then back as it was. Nothing once the call is over: the
+        brighter light is given back with the ON AIR, or at once if it comes after."""
         try:
-            pai.light(self.look.colour, min(5, self.look.level + 2), seconds=4, priority="skill", wait=False)
+            flash = pai.light(self.look.colour, min(5, self.look.level + 2), seconds=4, priority="skill", wait=False)
+            with self._lock:
+                late = not self._showing
+                if not late:
+                    self._flash = flash
+            if late:
+                flash.release()
+                return
             pai.gesture("headshake", wait=False, priority="skill", source=SOURCE)
         except pai.LampError as error:
             self.log(f"visitor: the lamp couldn't show it ({error})")

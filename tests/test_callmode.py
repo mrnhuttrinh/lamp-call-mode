@@ -216,6 +216,33 @@ def test_a_visitor_is_shushed_silently_and_told_after(bridge):
     assert mode.end() == "Welcome back. Someone came by at 3:10 pm."
 
 
+def red(light) -> bool:
+    return isinstance(light, dict) and light.get("colour") == "red"
+
+
+def test_a_visitor_as_the_call_ends_leaves_no_on_air_after_it(bridge):
+    events: list[str] = []
+    clock = Clock()
+    mode = CallMode(RecordingPrivacy(events), log=events.append, clock=clock)
+    mode.start()
+    mode.visitors.heard(TWO_FACES, now=clock())
+    clock.now += 2
+    mode.tick()  # the brighter ON AIR, for 4 s
+    wait_until(lambda: any(r.get("gesture") == "headshake" for r in calls(bridge, "body/mood")))
+    mode.end()  # ...but the call ends now
+    wait_until(lambda: not red(pai.latest("light/drawn")))
+
+
+def test_a_head_shake_on_its_way_as_the_call_ends_is_not_shown(bridge):
+    mode = CallMode(RecordingPrivacy([]), log=[].append, clock=Clock())
+    mode.start()
+    mode.end(quiet=True)
+    mode._shush()  # its thread, a moment late
+    time.sleep(0.2)
+    assert not red(pai.latest("light/drawn"))
+    assert not any(r.get("gesture") == "headshake" for r in calls(bridge, "body/mood"))
+
+
 def test_a_line_the_lamp_cannot_say_does_not_stop_call_mode(bridge):
     events: list[str] = []
     clock = Clock()
