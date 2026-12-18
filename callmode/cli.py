@@ -25,6 +25,18 @@ def log(line: str) -> None:
     print(f"[{datetime.now():%H:%M:%S}] {line}", flush=True)
 
 
+def _toward(text: str) -> float | None:
+    if text == "auto":
+        return None
+    try:
+        toward = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("auto, or a number from -1 to 1") from None
+    if not -1.0 <= toward <= 1.0:
+        raise argparse.ArgumentTypeError("from -1 to 1")
+    return toward
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="callmode", description="Call Mode for the Autonomous Lamp.")
     parser.add_argument("--version", action="version", version=f"callmode {__version__}")
@@ -37,7 +49,9 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--real-mute", action="store_true", help="close the real lamp's microphone (needs `lamp pair` with the hear grant)")
     run.add_argument("--lamp", help="with --real-mute: the paired lamp's id, if more than one is paired")
     run.add_argument("--host", help="with --real-mute: the lamp's address, if it changed since pairing")
-    run.add_argument("--toward", type=float, default=Look.toward, help="where the lamp turns its face, -1 left to 1 right (default %(default)s)")
+    run.add_argument("--toward", type=_toward, default=Look.toward, metavar="auto|-1..1",
+                     help="where the lamp turns its face: auto (default) turns away from the side it last saw "
+                          "your face on; or a place, -1 the far left of its picture to 1 the far right")
     run.add_argument("--colour", choices=COLOURS, default=Look.colour, help="the ON AIR light's colour (default %(default)s)")
     run.add_argument("--level", type=int, choices=range(1, 6), default=Look.level, help="the ON AIR light's level, 1 to 5 (default %(default)s)")
     run.add_argument("--on-after", type=float, default=2.0, help="seconds the microphone must stay open to count as a call")
@@ -56,8 +70,6 @@ def main(argv: list[str] | None = None) -> int:
         return doctor(args.watch)
     if args.command == "selftest":
         return pai.run(lambda: _plainly(_selftest, args))
-    if not -1.0 <= args.toward <= 1.0:
-        parser.error("--toward is from -1 to 1")
     return pai.run(lambda: _plainly(watch, args))
 
 

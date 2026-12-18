@@ -17,14 +17,31 @@ SOURCE = "skill:call-mode"
 STATE_TOPIC = "callmode/state"
 
 
+AWAY = 0.8  # how far to one side the lamp is asked to turn, as a share of half its picture
+FACE_SIDE = 0.1  # the body's own rule: a face this near the middle is on neither side
+FACE_FRESH = 30.0  # seconds a face seen before the call still says where you sit
+
+
 @dataclass(frozen=True)
 class Look:
     """How the lamp shows a call: where it turns its face (-1 the far left of what its
-    camera sees, 1 the far right) and the ON AIR light the people around you see."""
+    camera sees, 1 the far right; None: away from the side your face was last seen on)
+    and the ON AIR light the people around you see."""
 
-    toward: float = -0.8
+    toward: float | None = None
     colour: str = "red"
     level: int = 2
+
+
+def away_from(face_side: float | None) -> float:
+    """Where to turn for a call: the other side from your face. The lamp's body never
+    turns toward the side it last saw a face on (it keeps the head over the desk
+    instead), so turning away is also the only turn it will make."""
+    if face_side is not None and face_side > FACE_SIDE:
+        return -AWAY
+    if face_side is not None and face_side < -FACE_SIDE:
+        return AWAY
+    return -AWAY  # no face seen, or right in the middle: either side will do
 
 
 @dataclass(frozen=True)
@@ -61,7 +78,7 @@ class Pose:
     the lamp's eyes don't lift its head to your face."""
 
     def __init__(self, toward: float, every: float = 0.5, log: Callable[[str], None] = print) -> None:
-        self.request = {"mood": "reading", "level": 0, "toward": toward}
+        self.request: dict[str, Any] = {"mood": "reading", "level": 0, "toward": toward}
         self.every, self.log = every, log
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -102,14 +119,19 @@ class Visitors:
         self._crowd_since: float | None = None
         self._alone_since: float | None = None
         self._visiting = False
+        self._side: tuple[float, float] | None = None  # the nearest face's side of the picture, and when
 
     def heard(self, message: Any, now: float | None = None) -> None:
         """``humans/faces/tracked``, as the lamp's eyes say it."""
         faces = message.get("faces") if isinstance(message, dict) else None
-        count = sum(1 for face in faces or [] if isinstance(face, dict) and face.get("confidence", 1) >= self.confidence)
+        sure = [face for face in faces or [] if isinstance(face, dict) and face.get("confidence", 1) >= self.confidence]
+        count = len(sure)
         now = time.monotonic() if now is None else now
+        side = _side_of_nearest(sure)
         with self._lock:
             self._faces = count
+            if side is not None:
+                self._side = (side, now)
             if count >= 2:
                 self._alone_since = None
                 if self._crowd_since is None:
@@ -120,8 +142,18 @@ class Visitors:
                     self._alone_since = now
 
     def reset(self) -> None:
+        """A new call: no visit yet. Where your face was is kept: it says where you sit."""
         with self._lock:
             self._faces, self._crowd_since, self._alone_since, self._visiting = 0, None, None, False
+
+    def face_side(self, now: float | None = None) -> float | None:
+        """Where the nearest face was last seen, -1 the picture's left edge to 1 its right,
+        if within the last ``FACE_FRESH`` seconds."""
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            if self._side is None or now - self._side[1] > FACE_FRESH:
+                return None
+            return self._side[0]
 
     def arrived(self, now: float) -> bool:
         """True once, as a visit begins."""
@@ -136,6 +168,19 @@ class Visitors:
             return False
 
 
+def _side_of_nearest(faces: list[dict[str, Any]]) -> float | None:
+    """The biggest face is the nearest: at a desk, that's you. Its middle, -1 to 1."""
+    boxes = []
+    for face in faces:
+        try:
+            left, right = float(face["xmin"]), float(face["xmax"])
+            top, bottom = float(face.get("ymin", 0)), float(face.get("ymax", 1))
+        except (KeyError, TypeError, ValueError):
+            continue
+        boxes.append(((right - left) * (bottom - top), (left + right) - 1))
+    return max(boxes)[1] if boxes else None
+
+
 class CallMode:
     def __init__(
         self,
@@ -148,7 +193,7 @@ class CallMode:
     ) -> None:
         self.privacy, self.look, self.log = privacy, look, log
         self.clock, self.wall = clock, wall
-        self.pose = Pose(look.toward, log=log)
+        self.pose = Pose(-AWAY if look.toward is None else look.toward, log=log)
         self.visitors = Visitors()
         self.visits: list[Visit] = []
         self.active = False
@@ -168,8 +213,9 @@ class CallMode:
         self.log("call started")
         self.log(self._safely(self.privacy.close_ears, "microphone"))
         self._on_air()
+        self.pose.request["toward"] = toward = self._toward()
         self.pose.start()
-        self.log("pose: looking down and away")
+        self.log(f"pose: head down, turned {'left' if toward < 0 else 'right'} ({toward:+.1f}){self._why_toward()}")
         self._say_state()
 
     def shown_again(self) -> None:
@@ -241,6 +287,19 @@ class CallMode:
             pai.gesture("headshake", wait=False, priority="skill", source=SOURCE)
         except pai.LampError as error:
             self.log(f"visitor: the lamp couldn't show it ({error})")
+
+    def _toward(self) -> float:
+        if self.look.toward is not None:
+            return self.look.toward
+        return away_from(self.visitors.face_side(self.clock()))
+
+    def _why_toward(self) -> str:
+        if self.look.toward is not None:
+            return ""
+        side = self.visitors.face_side(self.clock())
+        if side is None or abs(side) <= FACE_SIDE:
+            return ", no face to turn from"
+        return f", away from your face on the {'right' if side > 0 else 'left'}"
 
     def _on_air(self) -> None:
         try:

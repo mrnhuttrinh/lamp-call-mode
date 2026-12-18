@@ -15,7 +15,7 @@ from pai.testing import FakeBody, FakeRing, lamp_bridge
 from callmode import __version__, cli
 from callmode.cli import main
 from callmode.detect import CallSwitch, MicInUse, Steady
-from callmode.mode import CallMode, Look, Visit, Visitors, summary
+from callmode.mode import CallMode, Look, Visit, Visitors, away_from, summary
 from callmode.privacy import LamposPrivacy, SimulatedPrivacy
 from callmode.selftest import selftest
 
@@ -167,6 +167,56 @@ def test_the_switch_listens_without_a_false_alarm(bridge, caplog):
         wait_until(lambda: switch.on)
     finally:
         other.close()
+
+
+# Where it turns
+
+
+def face(left: float, right: float, confidence: float = 0.9) -> dict:
+    return {"id": "you", "xmin": left, "xmax": right, "ymin": 0.2, "ymax": 0.6, "confidence": confidence}
+
+
+def test_it_turns_away_from_the_side_your_face_is_on(bridge):
+    assert away_from(0.5) == -0.8 and away_from(-0.5) == 0.8
+    assert away_from(None) == -0.8 and away_from(0.05) == -0.8  # none, or in the middle: either side
+    for faces, toward, why in (
+        ([face(0.6, 0.9)], -0.8, "away from your face on the right"),
+        ([face(0.1, 0.4)], 0.8, "away from your face on the left"),
+        ([face(0.1, 0.2), face(0.55, 0.95)], -0.8, "away from your face on the right"),  # the nearest is you
+        ([], -0.8, "no face to turn from"),
+    ):
+        events: list[str] = []
+        clock = Clock()
+        mode = CallMode(RecordingPrivacy([]), Look(), log=events.append, clock=clock)
+        mode.visitors.heard({"faces": faces}, now=clock())
+        clock.now += 5
+        mode.start()
+        try:
+            wait_until(lambda: len(reading_asks(bridge)) >= 1)
+            assert reading_asks(bridge)[-1]["toward"] == toward
+            assert any(event.startswith("pose: head down") and event.endswith(why) for event in events), events
+        finally:
+            mode.end(quiet=True)
+        time.sleep(0.05)
+        bridge.calls.clear()
+
+
+def test_a_face_seen_long_ago_or_a_place_given_wins_no_turn(bridge):
+    clock = Clock()
+    mode = CallMode(RecordingPrivacy([]), Look(), log=[].append, clock=clock)
+    mode.visitors.heard({"faces": [face(0.1, 0.4)]}, now=clock())
+    clock.now += 60  # long gone: where you sat then says nothing now
+    mode.start()
+    wait_until(lambda: len(reading_asks(bridge)) >= 1)
+    assert reading_asks(bridge)[-1]["toward"] == -0.8
+    mode.end(quiet=True)
+    bridge.calls.clear()
+    fixed = CallMode(RecordingPrivacy([]), Look(toward=0.3), log=[].append, clock=clock)
+    fixed.visitors.heard({"faces": [face(0.6, 0.9)]}, now=clock())
+    fixed.start()
+    wait_until(lambda: len(reading_asks(bridge)) >= 1)
+    assert reading_asks(bridge)[-1]["toward"] == 0.3
+    fixed.end(quiet=True)
 
 
 # What the lamp says after
@@ -391,3 +441,9 @@ def test_the_real_mute_holds_lifts_and_hears_a_hand():
     finally:
         privacy.run(fakes[0].__aexit__(None, None, None))
         privacy.close()
+
+
+def test_toward_is_auto_or_a_place(capsys):
+    for bad in ("left", "1.5"):
+        with pytest.raises(SystemExit):
+            main(["run", "--toward", bad])
