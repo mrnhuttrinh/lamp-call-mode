@@ -66,8 +66,13 @@ class LamposPrivacy:
         try:
             from lampos import Lamp
         except ImportError as missing:
-            raise RuntimeError("--real-mute needs the lampos SDK: see the README's 'Real mute' section") from missing
-        return cls(lambda: Lamp.connect(lamp, host=host))
+            raise RuntimeError("--real-mute needs the lampos SDK: see 'On a real lamp' in the README") from missing
+        try:
+            return cls(lambda: Lamp.connect(lamp, host=host))
+        except Exception as error:  # not paired, not reachable, no answer in time
+            why = str(error) or type(error).__name__
+            raise RuntimeError(f"--real-mute: the paired lamp can't be reached ({why}); "
+                               "see 'On a real lamp' in the README (`lamp pair`)") from error
 
     async def _connect(self, connect: Callable[[], Awaitable[Any]]) -> Any:
         lamp = await connect()

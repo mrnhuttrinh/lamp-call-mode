@@ -7,6 +7,7 @@ import signal
 import sys
 import threading
 import time
+from collections.abc import Callable
 from datetime import datetime
 
 import pai
@@ -53,10 +54,19 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "doctor":
         return doctor(args.watch)
     if args.command == "selftest":
-        return pai.run(lambda: _selftest(args))
+        return pai.run(lambda: _plainly(_selftest, args))
     if not -1.0 <= args.toward <= 1.0:
         parser.error("--toward is from -1 to 1")
-    return pai.run(lambda: watch(args))
+    return pai.run(lambda: _plainly(watch, args))
+
+
+def _plainly(command: Callable[[argparse.Namespace], int], args: argparse.Namespace) -> int:
+    """No lamp, no pairing for --real-mute, no microphone reading here: one line, not a traceback."""
+    try:
+        return command(args)
+    except (pai.LampError, RuntimeError) as error:
+        print(f"callmode: {error}", file=sys.stderr, flush=True)
+        return 1
 
 
 def _stop(signum: int, frame: object) -> None:

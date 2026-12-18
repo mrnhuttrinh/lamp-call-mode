@@ -1,6 +1,9 @@
 import logging
+import signal
+import socket
 import sys
 import time
+import types
 from datetime import datetime
 
 import pai
@@ -76,6 +79,41 @@ def test_the_command_says_its_version(capsys):
         main(["--version"])
     assert stop.value.code == 0
     assert capsys.readouterr().out.strip() == f"callmode {__version__}"
+
+
+@pytest.fixture
+def sigterm():
+    """`callmode run` and `selftest` take SIGTERM over; give it back after."""
+    before = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, before)
+
+
+def test_no_lamp_is_said_in_one_line_not_a_traceback(monkeypatch, capsys, sigterm):
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+    monkeypatch.setenv("ROBOT", f"127.0.0.1:{port}")  # nothing listens there now
+    for command in (["run", "--detect", "manual"], ["selftest"]):
+        with pytest.raises(SystemExit) as stop:
+            main(command)
+        assert stop.value.code == 1
+        said = capsys.readouterr().err.strip().splitlines()
+        assert len(said) == 1 and said[0].startswith("callmode: could not connect to the robot's bridge"), said
+
+
+def test_a_real_mute_that_cannot_be_held_is_said_in_one_line(monkeypatch, capsys, sigterm):
+    class Lamp:  # lampos, on a computer not paired with any lamp
+        @staticmethod
+        async def connect(lamp=None, *, host=None):
+            raise RuntimeError("no pairing here for that lamp: run `lamp pair` first")
+
+    monkeypatch.setitem(sys.modules, "lampos", types.SimpleNamespace(Lamp=Lamp))
+    with pytest.raises(SystemExit) as stop:
+        main(["run", "--detect", "manual", "--real-mute"])
+    assert stop.value.code == 1
+    said = capsys.readouterr().err.strip().splitlines()
+    assert len(said) == 1 and said[0].startswith("callmode: --real-mute:") and "lamp pair" in said[0], said
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="CoreAudio is macOS's")
