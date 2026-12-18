@@ -39,11 +39,12 @@ def summary(seconds: float, visits: list[Visit]) -> str | None:
     if minutes >= 1:
         parts.append(f"That call took {minutes} minute{'s' if minutes != 1 else ''}.")
     if visits:
-        times = [_clock(visit.at) for visit in visits]
-        if len(times) == 1:
-            parts.append(f"Someone came by at {times[0]}.")
+        times = list(dict.fromkeys(_clock(visit.at) for visit in visits))  # each minute said once
+        at = times[0] if len(times) == 1 else f"{', '.join(times[:-1])} and {times[-1]}"
+        if len(visits) == 1:
+            parts.append(f"Someone came by at {at}.")
         else:
-            parts.append(f"Someone came by {len(times)} times, at {', '.join(times[:-1])} and {times[-1]}.")
+            parts.append(f"Someone came by {len(visits)} times, at {at}.")
     if not parts:
         return None
     return " ".join(["Welcome back.", *parts])

@@ -142,6 +142,13 @@ def test_the_line_after_a_call():
     assert summary(23 * 60, two) == "Welcome back. That call took 23 minutes. Someone came by 2 times, at 9:05 am and 12:30 pm."
 
 
+def test_visits_in_the_same_minute_are_one_time_said():
+    same = [Visit(datetime(2026, 12, 17, 11, 19, 5)), Visit(datetime(2026, 12, 17, 11, 19, 50))]
+    assert summary(30, same) == "Welcome back. Someone came by 2 times, at 11:19 am."
+    three = [*same, Visit(datetime(2026, 12, 17, 11, 30))]
+    assert summary(30, three) == "Welcome back. Someone came by 3 times, at 11:19 am and 11:30 am."
+
+
 # Visitors
 
 
