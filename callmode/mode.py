@@ -167,13 +167,17 @@ class CallMode:
         self.visitors.reset()
         self.log("call started")
         self.log(self._safely(self.privacy.close_ears, "microphone"))
-        try:
-            self._glow = pai.light(self.look.colour, self.look.level, priority="skill", wait=False)
-            self.log(f"light: ON AIR, {self.look.colour} at {self.look.level}")
-        except pai.LampError as error:
-            self.log(f"light: not shown ({error})")
+        self._on_air()
         self.pose.start()
         self.log("pose: looking down and away")
+        self._say_state()
+
+    def shown_again(self) -> None:
+        """The lamp is back after its connection was lost: a call still on shows ON AIR
+        again (the old light went with the connection). The pose comes back by itself: it
+        is asked for every half second."""
+        if self.active:
+            self._on_air()
         self._say_state()
 
     def tick(self) -> None:
@@ -237,6 +241,13 @@ class CallMode:
             pai.gesture("headshake", wait=False, priority="skill", source=SOURCE)
         except pai.LampError as error:
             self.log(f"visitor: the lamp couldn't show it ({error})")
+
+    def _on_air(self) -> None:
+        try:
+            self._glow = pai.light(self.look.colour, self.look.level, priority="skill", wait=False)
+            self.log(f"light: ON AIR, {self.look.colour} at {self.look.level}")
+        except pai.LampError as error:
+            self.log(f"light: not shown ({error})")
 
     def _say_state(self) -> None:
         try:

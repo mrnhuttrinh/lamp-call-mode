@@ -18,6 +18,7 @@ from .mode import CallMode, Look
 from .privacy import LamposPrivacy, Privacy, SimulatedPrivacy
 
 COLOURS = ("red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "white", "warm")
+AGAIN_EVERY = 5.0  # seconds between tries to reach a lamp that went away
 
 
 def log(line: str) -> None:
@@ -80,34 +81,63 @@ def watch(args: argparse.Namespace) -> int:
         log("note: this Mac has no microphone right now, so no call can be seen; use --keys or plug one in")
     privacy: Privacy = LamposPrivacy.paired(args.lamp, args.host) if args.real_mute else SimulatedPrivacy()
     look = Look(args.toward, args.colour, args.level)
-    with pai.connect():
-        mode = CallMode(privacy, look, log=log)
-        switch = CallSwitch()
-        switch.attach()
-        try:
-            pai.subscribe("humans/faces/tracked", mode.visitors.heard)
-        except pai.LampError as error:
-            log(f"note: no visitor count on this lamp ({error})")
+    mode = CallMode(privacy, look, log=log)
+    switch = CallSwitch()
+    lamp = None
+    try:
+        lamp = _join(mode, switch)
         if args.keys:
             threading.Thread(target=_keys, args=(switch,), name="keys", daemon=True).start()
         steady = Steady(args.on_after, args.off_after)
         log(f"watching for calls ({'microphone' if detector else 'switch only'}"
             f"{', Enter key' if args.keys else ''}; {'real' if privacy.real else 'simulated'} mute). Ctrl-C ends it.")
-        try:
-            while True:
-                mic = steady.update(detector(), time.monotonic()) if detector else False
-                in_call = mic or switch.on
-                if in_call and not mode.active:
-                    mode.start()
-                elif not in_call and mode.active:
-                    mode.end()
-                if mode.active:
-                    mode.tick()
-                time.sleep(0.25)
-        finally:
+        again, gone = 0.0, False
+        while True:
+            if lamp.closed and time.monotonic() >= again:
+                # The lamp went away (it restarted, the Wi-Fi dropped). Calls are still watched
+                # and the mute still follows them; the light, the pose and the switch come back
+                # with the lamp.
+                if not gone:
+                    log(f"lamp: gone; trying again every {AGAIN_EVERY:g} s")
+                gone, again = True, time.monotonic() + AGAIN_EVERY
+                try:
+                    lamp = _join(mode, switch, timeout=2.0)
+                except pai.LampError:
+                    pass
+                else:
+                    gone = False
+                    log("lamp: back")
+                    mode.shown_again()
+            mic = steady.update(detector(), time.monotonic()) if detector else False
+            in_call = mic or switch.on
+            if in_call and not mode.active:
+                mode.start()
+            elif not in_call and mode.active:
+                mode.end()
             if mode.active:
-                mode.end(quiet=True)  # never leave the lamp deaf
-            privacy.close()
+                mode.tick()
+            time.sleep(0.25)
+    finally:
+        if mode.active:
+            mode.end(quiet=True)  # never leave the lamp deaf
+        privacy.close()
+        if lamp is not None:
+            lamp.close()
+
+
+def _join(mode: CallMode, switch: CallSwitch, timeout: float = 5.0) -> pai.Lamp:
+    """Connect to the lamp, and listen there for the switch and for faces."""
+    lamp = pai.connect(timeout=timeout)
+    try:
+        switch.attach()
+    except BaseException:
+        lamp.close()  # half joined is not joined: try it all again later
+        raise
+    try:
+        pai.subscribe("humans/faces/tracked", mode.visitors.heard)
+    except pai.LampError as error:
+        log(f"note: no visitor count on this lamp ({error})")
+    return lamp
 
 
 def _keys(switch: CallSwitch) -> None:

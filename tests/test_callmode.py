@@ -1,7 +1,9 @@
+import _thread
 import logging
 import signal
 import socket
 import sys
+import threading
 import time
 import types
 from datetime import datetime
@@ -10,7 +12,7 @@ import pai
 import pytest
 from pai.testing import FakeBody, FakeRing, lamp_bridge
 
-from callmode import __version__
+from callmode import __version__, cli
 from callmode.cli import main
 from callmode.detect import CallSwitch, MicInUse, Steady
 from callmode.mode import CallMode, Look, Visit, Visitors, summary
@@ -315,6 +317,54 @@ def test_stopping_mid_call_opens_the_ears_and_says_nothing(bridge):
     assert events.count("ears open") == 1
     assert calls(bridge, "voice/say") == []
     assert mode.active is False
+
+
+def test_call_mode_comes_back_when_the_lamp_does(monkeypatch, sigterm):
+    """The lamp's bridge goes away mid-call (a restart, Wi-Fi) and comes back: Call Mode
+    connects again, shows the call again and hears the switch again."""
+    fake = lamp_bridge(fast=True)
+    FakeBody(fake)
+    FakeRing(fake)
+    fake.add_topic("humans/faces/tracked", "lamp_msgs/Faces", kind="latest")
+    lines: list[str] = []
+    monkeypatch.setattr(cli, "log", lines.append)
+    monkeypatch.setattr(cli, "AGAIN_EVERY", 0.2)
+    monkeypatch.setenv("ROBOT", f"127.0.0.1:{fake.port}")
+    args = cli.argparse.Namespace(detect="manual", keys=False, real_mute=False, lamp=None, host=None,
+                                  toward=-0.8, colour="red", level=2, on_after=2.0, off_after=5.0)
+    went_wrong: list[str] = []
+
+    def flip(on: bool) -> None:  # another program, such as `pai pub callmode/call`
+        other = pai.client.connect("127.0.0.1", fake.port)
+        try:
+            other.publish(CallSwitch.TOPIC, {"in_call": on})
+            other.flush()
+        finally:
+            other.close()
+
+    def room() -> None:
+        try:
+            wait_until(lambda: any(line.startswith("watching for calls") for line in lines))
+            flip(True)
+            wait_until(lambda: "call started" in lines)
+            fake.drop_clients()
+            wait_until(lambda: "lamp: back" in lines, timeout=5)
+            flip(False)
+            wait_until(lambda: any(line.startswith("call ended") for line in lines))
+        except Exception as error:
+            went_wrong.append(repr(error))
+        finally:
+            _thread.interrupt_main()  # Ctrl-C
+
+    threading.Thread(target=room, daemon=True).start()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            cli.watch(args)
+    finally:
+        fake.close()
+    assert went_wrong == [], lines
+    assert lines.count("light: ON AIR, red at 2") == 2  # shown again once the lamp was back
+    assert lines.index("lamp: back") < next(i for i, line in enumerate(lines) if line.startswith("call ended"))
 
 
 # The real mute, on lampos' fake lamp
