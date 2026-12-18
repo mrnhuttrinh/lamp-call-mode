@@ -354,15 +354,33 @@ def _safely(step: Callable[[], str], what: str) -> str:
 
 
 def stage(folder: Path, argv: list[str]) -> Path:
-    """The program ``pai deploy`` takes: ``main.py`` and this package, nothing else. On the
-    lamp it runs with Python's standard library and pai only."""
+    """The program ``pai deploy`` takes: ``main.py``, this package, and the pai library with the
+    websockets it runs on. On the lamp it runs with Python's standard library and those only.
+
+    pai goes along because a real lamp may not have it for programs: lamp-0c89's bridge carries
+    ``lampos-kit`` 0.1.110, which ``pai deploy`` doesn't take for its own library, so it shipped
+    nothing and the program stopped at ``import pai``. The program's folder comes first on the
+    lamp's sys.path, so this copy is the one imported."""
     package = Path(__file__).resolve().parent
     shutil.copytree(package, folder / package.name, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    import websockets
+
+    for library in (Path(pai.__file__).resolve().parent, Path(websockets.__file__).resolve().parent):
+        for file in sorted(library.rglob("*")):  # Python files only: the lamp is another machine
+            if "__pycache__" in file.parts or not file.is_file() or not (file.suffix == ".py" or file.name == "py.typed"):
+                continue
+            target = folder / library.name / file.relative_to(library)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(file, target)
     (folder / "main.py").write_text(
         f'"""Call Mode {__version__} on the lamp, put here by `callmode deploy`. It shows each call\n'
         f'`callmode relay` on your Mac tells it of: `pai logs {NAME} -f` shows what it does."""\n\n'
+        "import os\n"
         "import sys\n\n"
-        "from callmode.cli import main\n\n"
+        "# A lamp's bridge tells its programs where it is in LAMP (lamp-0c89: LAMP=127.0.0.1:8765),\n"
+        "# not in the ROBOT pai reads.\n"
+        'os.environ.setdefault("ROBOT", os.environ.get("LAMP", "127.0.0.1:8765"))\n\n'
+        "from callmode.cli import main  # noqa: E402\n\n"
         f"sys.exit(main({argv!r}))\n",
         encoding="utf-8",
     )

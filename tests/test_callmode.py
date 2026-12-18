@@ -1,5 +1,6 @@
 import _thread
 import logging
+import os
 import signal
 import socket
 import sys
@@ -582,12 +583,15 @@ def test_call_mode_on_the_lamp_follows_the_relay_and_ends_a_call_it_stops_hearin
 def test_the_program_put_on_the_lamp_needs_only_python_and_pai(tmp_path):
     argv = ["run", "--on-lamp", "--detect", "manual", "--colour", "red", "--level", "2", "--toward", "auto"]
     folder = cli.stage(tmp_path / "call-mode", argv)
-    assert sorted(path.name for path in folder.iterdir()) == ["callmode", "main.py"]
-    assert not list(folder.rglob("__pycache__"))
+    assert sorted(path.name for path in folder.iterdir()) == ["callmode", "main.py", "pai", "websockets"]
+    assert (folder / "pai" / "__init__.py").is_file() and (folder / "websockets" / "__init__.py").is_file()
+    assert not list(folder.rglob("__pycache__")) and not list(folder.rglob("*.so"))
+    assert sum(file.stat().st_size for file in folder.rglob("*") if file.is_file()) < 5 * 1024 * 1024
     check = f"""
 import importlib.abc, sys
-import pai  # the lamp has pai and what it needs; nothing else is installed there
-allowed = set(sys.stdlib_module_names) | {{name.split(".")[0] for name in sys.modules}} | {{"callmode"}}
+import pai  # pai goes with the program: a real lamp may have none for it
+assert pai.__file__.startswith({str(folder)!r}), pai.__file__
+allowed = set(sys.stdlib_module_names) | {{name.split(".")[0] for name in sys.modules}} | {{"callmode", "websockets"}}
 
 class NotOnTheLamp(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path, target=None):
@@ -608,6 +612,20 @@ print("ok")
     done = subprocess.run([sys.executable, "-c", check], cwd=folder, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0 and done.stdout.strip() == "ok", done.stderr
     assert f"sys.exit(main({argv!r}))" in (folder / "main.py").read_text()
+
+
+def test_the_program_on_the_lamp_finds_the_bridge_from_LAMP(tmp_path, monkeypatch):
+    """A real lamp's bridge says where it is in LAMP, not ROBOT (lamp-0c89: LAMP=127.0.0.1:8765)."""
+    folder = cli.stage(tmp_path / "call-mode", ["run", "--on-lamp", "--detect", "manual"])
+    main = (folder / "main.py").read_text()
+    setup = main[: main.index("from callmode.cli import main")]
+    for env, want in (({"LAMP": "127.0.0.1:8765"}, "127.0.0.1:8765"), ({"LAMP": "x:1", "ROBOT": "y:2"}, "y:2"), ({}, "127.0.0.1:8765")):
+        monkeypatch.delenv("ROBOT", raising=False)
+        monkeypatch.delenv("LAMP", raising=False)
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        exec(compile(setup, "main.py", "exec"), {})
+        assert os.environ["ROBOT"] == want, env
 
 
 def test_the_lamp_mode_takes_no_mac_options(capsys):
